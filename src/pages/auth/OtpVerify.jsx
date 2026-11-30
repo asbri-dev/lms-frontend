@@ -77,6 +77,7 @@ const OtpVerify = () => {
     inputRefs.current[Math.min(digits.length - 1, OTP_LENGTH - 1)]?.focus();
   };
 
+
 const handleVerifyOtp = async () => {
   if (otp.some((d) => d === "")) {
     setError("Please enter complete OTP");
@@ -105,44 +106,66 @@ const handleVerifyOtp = async () => {
       }
     );
 
-    const data = await response.json();
+    const data = await response.json().catch(() => ({}));
 
+    // HTTP error
     if (!response.ok) {
-      throw new Error(data.message || "Invalid OTP");
+      throw new Error(data.message || "OTP verification failed");
     }
 
-    // 🔐 Build dynamic user object
-  const userData = {
-  employeeId: data.employeeId|| null,
-  role: data.role,
-  name: data.employeeName|| null,
-  admissionNumber: data.admissionNum|| null,
-  studentName: data.studentName || null,
-  collegeLocation: data.collegeLocation || null,
-};
+    // IMPORTANT: Backend returns {} for incorrect OTP
+    if (
+      !data ||
+      Object.keys(data).length === 0 ||
+      !data.role
+    ) {
+      setOtp(Array(OTP_LENGTH).fill(""));
+      inputRefs.current[0]?.focus();
 
-    // Add hierarchy fields only when needed
+      setError("Invalid OTP. Please enter the correct OTP.");
+      return;
+    }
+
+    // Validate required login information
+    const validRoles = [
+      "SUPERADMIN",
+      "ADMIN",
+      "FACULTY",
+      "HEAD",
+      "STUDENT",
+      "FHADMIN",
+      "FADMIN",
+    ];
+
+    if (!validRoles.includes(data.role)) {
+      throw new Error("Invalid login response. Please try again.");
+    }
+
+    const userData = {
+      employeeId: data.employeeId || null,
+      role: data.role,
+      name: data.employeeName || null,
+      admissionNumber: data.admissionNum || null,
+      studentName: data.studentName || null,
+      collegeLocation: data.collegeLocation || null,
+    };
+
     if (data.role === "FACULTY" && data.adminId) {
       userData.adminId = data.adminId;
     }
 
-    if (data.role === "ADMIN" && data.superAdminId) {
-      userData.superAdminId = data.superAdminId;
-    }
-    if (data.role === "HEAD" && data.superAdminId) {
-      userData.superAdminId = data.superAdminId;
-    }
-    if(data.role === "FADMIN" && data.superAdminId){
+    if (
+      ["ADMIN", "HEAD", "FADMIN"].includes(data.role) &&
+      data.superAdminId
+    ) {
       userData.superAdminId = data.superAdminId;
     }
 
-    // ✅ Store in AuthContext
+    // Login only after validating response
     handleLoginSuccess(otpToken, userData);
 
-    // Clear temp token
     sessionStorage.removeItem("otpToken");
 
-    // 🔁 Role-based redirect (clean switch)
     switch (data.role) {
       case "SUPERADMIN":
         navigate("/superadmin/dashboard");
@@ -174,9 +197,8 @@ const handleVerifyOtp = async () => {
   } finally {
     setLoading(false);
   }
-
-  
 };
+
 // ✅ RESEND OTP (OUTSIDE)
 const handleResendOtp = async () => {
   try {

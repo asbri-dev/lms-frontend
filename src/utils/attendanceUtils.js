@@ -64,6 +64,7 @@ export const STATUS_MAP = {
   "Absent(O):Present":     { label: "A/P",             color: "#FBA39D", type: "Absent/Present"  },
   "Present:Absent(O)":     { label: "P/A",             color: "#D7FDF0", type: "Present/Absent"  },
   "CL(O):Present(O)":      { label: "CL/P",            color: "#CEF1FD", type: "Casual Leave/Present" },
+  "CL(O):Off":             { label: "CL/OFF",          color: "#CEF1FD", type: "Casual Leave/Leave" },
   "CO":                    { label: "CO",              color: "#CAD5CA", type: "Leave"  },
 
 };
