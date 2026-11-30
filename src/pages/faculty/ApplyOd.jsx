@@ -19,12 +19,23 @@ const EXCEL_EXTENSIONS = ["xlsx", "xls"];
 const EXCEL_MAX_MB = 5;
 
 const IMAGE_EXTENSIONS = ["jpg", "jpeg", "png", "webp"];
-const IMAGE_TYPES = ["image/jpeg", "image/png", "image/webp"];
-const IMAGE_MAX_MB = 2;
+const IMAGE_MAX_MB = 5; // final size that is uploaded
+const IMAGE_PICK_MAX_MB = 15; // CHANGED: biggest photo we accept before compressing
+const IMAGE_COMPRESS_ABOVE_MB = 1; // CHANGED: compress images bigger than this
+const IMAGE_MAX_DIMENSION = 1600; // CHANGED: resize longest side to this (px)
+const IMAGE_QUALITY = 0.8; // CHANGED: JPEG quality
+
+const TOTAL_MAX_MB = 8; // CHANGED: Excel + image together. Keep below the backend request limit
 
 const REASON_MAX = 100;
 
 const getExt = (name = "") => name.split(".").pop().toLowerCase();
+
+// CHANGED: shows sizes like "2.3 MB"
+const formatSize = (bytes) =>
+  bytes >= 1024 * 1024
+    ? `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+    : `${Math.max(1, Math.round(bytes / 1024))} KB`;
 
 const validateExcel = (file) => {
   if (!file) return "Excel file is required";
@@ -36,18 +47,72 @@ const validateExcel = (file) => {
   return null;
 };
 
-const validateImage = (file) => {
+// CHANGED: no longer checks file.type (it is empty on some phones/browsers).
+// Checks extension only, and takes a max size so we can validate before and after compression.
+const validateImage = (file, maxMb = IMAGE_MAX_MB) => {
   if (!file) return "Image is required";
-  if (
-    !IMAGE_TYPES.includes(file.type) ||
-    !IMAGE_EXTENSIONS.includes(getExt(file.name))
-  )
+  if (!IMAGE_EXTENSIONS.includes(getExt(file.name)))
     return "Only JPG, PNG or WEBP images are allowed";
   if (file.size === 0) return "Image is empty";
-  if (file.size > IMAGE_MAX_MB * 1024 * 1024)
-    return `Image must be under ${IMAGE_MAX_MB} MB`;
+  if (file.size > maxMb * 1024 * 1024)
+    return `Image must be under ${maxMb} MB`;
   return null;
 };
+
+// CHANGED: NEW - shrinks big photos in the browser before upload
+// If anything fails, the original file is returned (so nothing breaks).
+const compressImage = (file) =>
+  new Promise((resolve) => {
+    if (file.size <= IMAGE_COMPRESS_ABOVE_MB * 1024 * 1024) {
+      resolve(file);
+      return;
+    }
+
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+
+    img.onload = () => {
+      URL.revokeObjectURL(url);
+
+      const scale = Math.min(
+        1,
+        IMAGE_MAX_DIMENSION / Math.max(img.width, img.height)
+      );
+      const canvas = document.createElement("canvas");
+      canvas.width = Math.round(img.width * scale);
+      canvas.height = Math.round(img.height * scale);
+
+      const ctx = canvas.getContext("2d");
+      ctx.fillStyle = "#ffffff"; // white background for transparent PNGs
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+
+      canvas.toBlob(
+        (blob) => {
+          if (!blob || blob.size >= file.size) {
+            resolve(file); // compression did not help
+            return;
+          }
+          const baseName = file.name.replace(/\.[^.]+$/, "");
+          resolve(
+            new File([blob], `${baseName}.jpg`, {
+              type: "image/jpeg",
+              lastModified: Date.now(),
+            })
+          );
+        },
+        "image/jpeg",
+        IMAGE_QUALITY
+      );
+    };
+
+    img.onerror = () => {
+      URL.revokeObjectURL(url);
+      resolve(file);
+    };
+
+    img.src = url;
+  });
 
 /* ================= API HELPERS ================= */
 // Reads the body once and safely tries to parse JSON
@@ -62,9 +127,18 @@ const readResponse = async (response) => {
   return { data, text };
 };
 
-// Picks the message to show for a non-OK response
-// (never shows raw HTML or stack traces to the user)
-const getApiMessage = (response, { data, text }, fallback) => {
+// CHANGED: handles 401 / 403 / 413 with clear messages.
+// `isUpload` = true only for the odApply request (a 403 there is usually a size problem).
+// Never shows raw HTML or stack traces to the user.
+const getApiMessage = (response, { data, text }, fallback, isUpload = false) => {
+  if (response.status === 413)
+    return "Files are too large for the server. Use smaller files and try again";
+  if (response.status === 401)
+    return "Session expired. Please log in again";
+  if (response.status === 403)
+    return isUpload
+      ? "Upload was blocked by the server (403). Your files may be too large. Try smaller files, or contact admin if it continues"
+      : "You do not have permission for this action (403)";
   if (response.status >= 500) return "Server error. Please try again later";
   if (data?.message) return data.message;
   if (text && text.length < 200 && !text.trim().startsWith("<")) return text;
@@ -75,7 +149,7 @@ const getApiMessage = (response, { data, text }, fallback) => {
 // (offline, CORS, blocked, request too large for proxy, etc.)
 const getNetworkMessage = (err) =>
   err instanceof TypeError
-    ? "Network error. Check your connection and try again"
+    ? "Network error. Check your connection, or the files may be too large"
     : "Something went wrong. Please try again";
 
 const EMPTY_STATUS = { type: "", text: "" };
@@ -98,11 +172,12 @@ const ApplyOd = () => {
   const [imageFile, setImageFile] = useState(null);
   const [excelError, setExcelError] = useState("");
   const [imageError, setImageError] = useState("");
- 
+  const [imageInfo, setImageInfo] = useState(""); // CHANGED: NEW - "Compressed 6.2 MB -> 0.8 MB"
 
   const [loading, setLoading] = useState(false);
   const [checking, setChecking] = useState(false);
   const [exporting, setExporting] = useState(false);
+  const [compressing, setCompressing] = useState(false); // CHANGED: NEW
 
   // eligible = "server said these dates are OK" (controls the submit button only)
   const [eligible, setEligible] = useState(false);
@@ -176,6 +251,13 @@ const ApplyOd = () => {
     setImageError(imgErr || "");
     if (exErr || imgErr) return "Fix the file errors before submitting";
 
+    // CHANGED: NEW - total size of both files together
+    const totalBytes = excelFile.size + imageFile.size;
+    if (totalBytes > TOTAL_MAX_MB * 1024 * 1024)
+      return `Excel + image together must be under ${TOTAL_MAX_MB} MB (now ${formatSize(
+        totalBytes
+      )})`;
+
     return null;
   };
 
@@ -192,16 +274,50 @@ const ApplyOd = () => {
     setExcelFile(f);
   };
 
-  const handleImageChange = (e) => {
-    const f = e.target.files?.[0] || null;
-    const err = f ? validateImage(f) : "";
-    setImageError(err || "");
-    if (err) {
-      e.target.value = "";
+  // CHANGED: now async - validates, compresses big photos, then validates the final file
+  const handleImageChange = async (e) => {
+    const input = e.target;
+    const f = input.files?.[0] || null;
+
+    setImageInfo("");
+    setImageError("");
+
+    if (!f) {
       setImageFile(null);
       return;
     }
-    setImageFile(f);
+
+    // check extension + raw size (up to IMAGE_PICK_MAX_MB)
+    const pickErr = validateImage(f, IMAGE_PICK_MAX_MB);
+    if (pickErr) {
+      setImageError(pickErr);
+      input.value = "";
+      setImageFile(null);
+      return;
+    }
+
+    setCompressing(true);
+    try {
+      const finalFile = await compressImage(f);
+
+      // check the final size (must be under IMAGE_MAX_MB)
+      const finalErr = validateImage(finalFile);
+      if (finalErr) {
+        setImageError(finalErr);
+        input.value = "";
+        setImageFile(null);
+        return;
+      }
+
+      if (finalFile !== f) {
+        setImageInfo(
+          `Compressed ${formatSize(f.size)} → ${formatSize(finalFile.size)}`
+        );
+      }
+      setImageFile(finalFile);
+    } finally {
+      setCompressing(false);
+    }
   };
 
   /* ================= AUTO CHECK ================= */
@@ -298,8 +414,14 @@ const ApplyOd = () => {
   };
 
   /* ================= SUBMIT ================= */
+  // CHANGED: also waits while the image is being compressed
   const canSubmit =
-    eligible && !loading && !checking && !!excelFile && !!imageFile;
+    eligible &&
+    !loading &&
+    !checking &&
+    !compressing &&
+    !!excelFile &&
+    !!imageFile;
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -342,17 +464,24 @@ const ApplyOd = () => {
         body: formData,
       });
 
-const result = await readResponse(response);
+      const result = await readResponse(response);
 
-if (!response.ok) {
-  console.error("Backend Error:", result.text);
-
-  showError(
-    result.text || `Request failed (${response.status})`
-  );
-
-  return;
-}
+      // CHANGED: logs the real status + body for debugging, shows a friendly message to the user
+      if (!response.ok) {
+        console.error(
+          `odApply failed: ${response.status}`,
+          result.text?.slice(0, 500)
+        );
+        showError(
+          getApiMessage(
+            response,
+            result,
+            `Request failed (${response.status})`,
+            true
+          )
+        );
+        return;
+      }
 
       showSuccess("OD applied successfully");
       toast.success("OD applied successfully ✅");
@@ -360,12 +489,12 @@ if (!response.ok) {
       setTimeout(() => {
         navigate("/faculty/my-leaves");
       }, 1200);
-    }  catch (err) {
-  console.error("Request Error:", err);
-  showError(err.message || "Network error");
-} finally {
-  setLoading(false);
-}
+    } catch (err) {
+      console.error("Request Error:", err);
+      showError(getNetworkMessage(err)); // CHANGED: friendly network message
+    } finally {
+      setLoading(false);
+    }
   };
 
   /* ================= UI ================= */
@@ -508,7 +637,6 @@ if (!response.ok) {
                 size={16}
               />
               <input
-                
                 type="file"
                 accept=".xlsx,.xls"
                 onChange={handleExcelChange}
@@ -518,6 +646,11 @@ if (!response.ok) {
             </div>
             {excelError ? (
               <p className="text-xs text-red-600 mt-1">{excelError}</p>
+            ) : excelFile ? (
+              // CHANGED: shows the selected file size
+              <p className="text-xs text-gray-500 mt-1">
+                {excelFile.name} ({formatSize(excelFile.size)})
+              </p>
             ) : (
               <p className="text-xs text-gray-400 mt-1">
                 .xlsx or .xls, max {EXCEL_MAX_MB} MB
@@ -535,20 +668,31 @@ if (!response.ok) {
                 className="absolute left-3 top-3 text-gray-400"
                 size={16}
               />
+              {/* CHANGED: accept uses extensions too (some phones give empty MIME type) */}
               <input
-            
                 type="file"
-                accept="image/jpeg,image/png,image/webp"
+                accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp"
                 onChange={handleImageChange}
+                disabled={compressing}
                 className="w-full pl-10 pr-3 py-2 rounded-lg bg-gray-50 shadow-sm 
-                           cursor-pointer"
+                           cursor-pointer disabled:opacity-60"
               />
             </div>
-            {imageError ? (
+            {/* CHANGED: compressing / compressed / size messages */}
+            {compressing ? (
+              <p className="text-xs text-gray-500 mt-1">Compressing image...</p>
+            ) : imageError ? (
               <p className="text-xs text-red-600 mt-1">{imageError}</p>
+            ) : imageFile ? (
+              <p className="text-xs text-gray-500 mt-1">
+                {imageFile.name} ({formatSize(imageFile.size)})
+                {imageInfo && (
+                  <span className="text-green-600"> · {imageInfo}</span>
+                )}
+              </p>
             ) : (
               <p className="text-xs text-gray-400 mt-1">
-                JPG, PNG or WEBP, max {IMAGE_MAX_MB} MB
+                JPG, PNG or WEBP, large photos are compressed automatically
               </p>
             )}
           </div>
