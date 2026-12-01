@@ -36,8 +36,8 @@ export const STATUS_MAP = {
   "OD(O):Present":         { label: "OD(O)/P",         color: "#E9F0DB", type: "Leave/Present"  },
   "CL(O):Absent":          { label: "CL(O)/A",         color: "#F3B7A5", type: "Leave/Absent"   },
   "Absent:Present":        { label: "A/P",             color: "#FBA39D", type: "Absent/Present" },
-  "Present:cl":            { label: "P/CL",            color: "#D7FDF0", type: "Present/Casual Leave"  },
-  "cl:Present":            { label: "CL/P",            color: "#D7FDF0", type: "Casual Leave/Present"  },
+  "Present:cl":            { label: "P/CL",            color: "#79ADDC", type: "Present/Casual Leave"  },
+  "cl:Present":            { label: "CL/P",            color: "#79ADDC", type: "Casual Leave/Present"  },
   "Present:ml":            { label: "P/ML",            color: "#D7FDF0", type: "Present/Medical Leave" },
   "ml:Present":            { label: "ML/P",            color: "#D7FDF0", type: "Medical Leave/Present" },
   "Absent:cl":             { label: "A/CL",            color: "#F3B7A5", type: "Absent/Casual Leave"   },
@@ -64,7 +64,7 @@ export const STATUS_MAP = {
   "Absent(O):Present":     { label: "A/P",             color: "#FBA39D", type: "Absent/Present"  },
   "Present:Absent(O)":     { label: "P/A",             color: "#D7FDF0", type: "Present/Absent"  },
   "CL(O):Present(O)":      { label: "CL/P",            color: "#CEF1FD", type: "Casual Leave/Present" },
-  "CL(O):Off":             { label: "CL/OFF",          color: "#CEF1FD", type: "Casual Leave/Leave" },
+  "CL(O):Off":             { label: "CL/OFF",          color: "#79ADDC", type: "Casual Leave/Leave" },
   "CO":                    { label: "CO",              color: "#CAD5CA", type: "Leave"  },
 
 };
